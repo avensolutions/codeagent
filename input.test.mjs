@@ -7,14 +7,22 @@ import {parseInput,promptReader,CONTINUATION} from './input.mjs';
 
 const GAP=20;
 // A fake terminal. Each write to input is one chunk, as a terminal sends one keypress or one paste.
-function terminal({tty=true}={}){
+// tty:false is input and output both redirected; piped:true is input piped into a terminal session.
+function terminal({tty=true,piped=false,...styles}={}){
  const input=new PassThrough(),output=new PassThrough();
- if(tty){input.isTTY=output.isTTY=true;input.setRawMode=()=>{};output.columns=120;}
+ if(tty){output.isTTY=true;output.columns=120;}
+ if(tty&&!piped){input.isTTY=true;input.setRawMode=()=>{};}
  let shown='';output.on('data',d=>shown+=d);
- const reader=promptReader({input,output,pasteGap:GAP});
+ const reader=promptReader({input,output,pasteGap:GAP,...styles});
  const send=async text=>{input.write(text);await sleep(GAP*2);};
- return {input,reader,shown:()=>stripVTControlCharacters(shown),paste:send,type:async(...keys)=>{for(const k of keys)await send(k);}};
+ return {input,reader,raw:()=>shown,shown:()=>stripVTControlCharacters(shown),paste:send,type:async(...keys)=>{for(const k of keys)await send(k);}};
 }
+// styleText decides from FORCE_COLOR, which node --test can set for test files, before it looks at the stream.
+async function withForceColor(value,fn){
+ const prev=process.env.FORCE_COLOR;process.env.FORCE_COLOR=value;
+ try{await fn();}finally{if(prev===undefined)delete process.env.FORCE_COLOR;else process.env.FORCE_COLOR=prev;}
+}
+const YELLOW='\x1b[33m',BLUE='\x1b[34m',DEFAULT='\x1b[39m',DIM='\x1b[2m';
 const pending=promise=>{const state={done:false};promise.then(()=>state.done=true);return state;};
 
 test('a typed line is sent by Enter, with its indentation',async()=>{
@@ -233,10 +241,74 @@ test('the next prompt starts empty with its own prompt text',async()=>{
  t.reader.close();
 });
 
+test('prompts and input are colored, and the input color ends when the input is sent',()=>withForceColor('1',async()=>{
+ const t=terminal({promptStyle:'yellow',inputStyle:'blue'});
+ const r=t.reader.read('> ');
+ await t.paste('one\rtwo');
+ await t.type('\r');
+ assert.equal(await r,'one\ntwo');
+ const raw=t.raw().replace(/\x1b\[\d*G/g,''); // readline moves the cursor to the end of the prompt
+ assert.ok(raw.includes(`${YELLOW}> ${DEFAULT}${BLUE}one`));
+ assert.ok(raw.includes(`${YELLOW}${CONTINUATION}${DEFAULT}${BLUE}two`));
+ assert.ok(raw.endsWith(`two\r\n${DEFAULT}`));
+ t.reader.close();
+}));
+
+test('the input color ends before the cleared message and when input ends',()=>withForceColor('1',async()=>{
+ const t=terminal({promptStyle:'yellow',inputStyle:'blue'});
+ const r=t.reader.read('> ');
+ await t.type('wrong','\x03');
+ assert.ok(t.raw().includes(`${DEFAULT}${DIM}(input cleared)`));
+ await t.type('\x03');
+ assert.equal(await r,null);
+ assert.ok(t.raw().endsWith(DEFAULT));
+}));
+
+test('no color codes are written when the output does not take colors',()=>withForceColor('0',async()=>{
+ const t=terminal({promptStyle:'yellow',inputStyle:'blue'});
+ const r=t.reader.read('> ');
+ await t.type('plain','\r');
+ assert.equal(await r,'plain');
+ for(const code of [YELLOW,BLUE,DEFAULT]) assert.ok(!t.raw().includes(code));
+ assert.ok(t.shown().includes('> plain'));
+ t.reader.close();
+}));
+
 test('without a terminal each line is sent as it arrives',async()=>{
  const t=terminal({tty:false});
  const r=t.reader.read('> ');
  await t.paste('yes\n');
  assert.equal(await r,'yes');
+ t.reader.close();
+});
+
+// Lines that arrive while no prompt is waiting, such as during a model call, and after the input has ended.
+for(const [name,options] of [['without a terminal',{tty:false}],['when piped into a terminal session',{piped:true}]]){
+ test(`${name} every piped line is read in order, one input per line`,async()=>{
+  const t=terminal(options);
+  const first=t.reader.read('confirm: ');
+  t.input.write('yes\r\n/cost\r\n');t.input.write('a prompt with `code`\n/exit');t.input.end();
+  assert.equal(await first,'yes');
+  await sleep(GAP*2);
+  assert.equal(await t.reader.read('> '),'/cost');
+  assert.equal(await t.reader.read('> '),'a prompt with `code`');
+  assert.equal(await t.reader.read('> '),'/exit');
+  assert.equal(await t.reader.read('> '),null);
+  assert.equal(t.shown(),'confirm: > > > '); // no prompt is shown once the input has run out
+ });
+}
+
+test('typed input while no prompt is shown is still ignored',async()=>{
+ const t=terminal();
+ const first=t.reader.read('> ');
+ await t.type('one','\r');
+ assert.equal(await first,'one');
+ await t.type('typed during a model call','\r');
+ const second=t.reader.read('> ');
+ const state=pending(second);
+ await sleep(GAP*2);
+ assert.equal(state.done,false);
+ await t.type('two','\r');
+ assert.equal(await second,'two');
  t.reader.close();
 });
