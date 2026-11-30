@@ -19,7 +19,15 @@ export function parseInput(raw){
  return {text,command:!line.includes('\n')&&line.startsWith('/')?line:''};
 }
 
-export function promptReader({input=process.stdin,output=process.stdout,pasteGap=PASTE_GAP}={}){
+// promptStyle and inputStyle are styleText formats, such as 'yellow', for the prompts (including the continuation prompt)
+// and for what the user types or pastes. The input style starts at the end of the prompt and ends once the input is
+// complete or cleared, so readline's own echo of the input is colored. readline ignores escape codes when it works out
+// the prompt width. styleText leaves out the codes when the output does not take colors (not a terminal, NO_COLOR).
+export function promptReader({input=process.stdin,output=process.stdout,pasteGap=PASTE_GAP,promptStyle=null,inputStyle=null}={}){
+ const paint=(format,text)=>format?styleText(format,text,{stream:output}):text;
+ const [startInput,endInput]=paint(inputStyle,'\0').split('\0');
+ const showPrompt=prompt=>paint(promptStyle,prompt)+startInput;
+ const endColor=()=>{if(endInput)output.write(endInput);};
  const rl=createInterface({input,output});
  let pasting=false,lastPaste=-Infinity,backslashTyped=false,ended=false,current=null; // current: the prompt being answered
  const onData=chunk=>{
@@ -29,8 +37,8 @@ export function promptReader({input=process.stdin,output=process.stdout,pasteGap
   if(!ENTER.test(s)) backslashTyped=rl.terminal&&s==='\\';
  };
  input.prependListener('data',onData); // runs before readline turns the chunk into lines
- const finish=value=>{const {resolve}=current;current=null;resolve(value);};
- const more=()=>{rl.setPrompt(CONTINUATION);rl.prompt(true);};
+ const finish=value=>{const {resolve}=current;current=null;endColor();resolve(value);};
+ const more=()=>{rl.setPrompt(showPrompt(CONTINUATION));rl.prompt(true);};
  rl.on('line',line=>{
   if(!current) return; // input while no prompt is shown, such as during a model call, is ignored
   if(pasting){current.lines.push(line);more();}
@@ -42,6 +50,7 @@ export function promptReader({input=process.stdin,output=process.stdout,pasteGap
   if(!current||(!current.lines.length&&!rl.line)){rl.close();return;}
   current.lines=[];
   rl.write(null,{ctrl:true,name:'e'});rl.write(null,{ctrl:true,name:'u'});
+  endColor();
   output.write(`${styleText('dim','(input cleared)',{stream:output})}\n`);
   rl.setPrompt(current.prompt);rl.prompt();
  });
@@ -49,7 +58,7 @@ export function promptReader({input=process.stdin,output=process.stdout,pasteGap
  return {
   // Resolves with the input, its lines joined with \n, or with null once input has ended (Ctrl+C or Ctrl+D on an
   // empty prompt, or the end of piped input).
-  read:prompt=>ended?Promise.resolve(null):new Promise(resolve=>{current={prompt,lines:[],resolve};rl.setPrompt(prompt);rl.prompt();}),
+  read:prompt=>ended?Promise.resolve(null):new Promise(resolve=>{current={prompt:showPrompt(prompt),lines:[],resolve};rl.setPrompt(current.prompt);rl.prompt();}),
   close:()=>rl.close(),
  };
 }

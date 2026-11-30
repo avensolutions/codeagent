@@ -260,7 +260,8 @@ async function runPrompt(input){
 
 console.log(`codeagent ${version} | ${model}${fallback?' (refusal fallback on)':''}\nProject: ${p.root}\nAPI key configured: ${key.slice(0,11)}...${key.slice(-4)} (not yet verified by server)\nLimits: $${budget} per session; $${turnBudget} and ${maxCalls} model calls per prompt (cost figures are estimates)\nWeb: ${webSummary}\nMemory: ${memoryDir}\nInstructions: ${instructionsSummary}\nCommands: /add <directory>, /roots, /cost, /memory, /info, /reset, /exit\nInput: pasted line breaks are kept and Enter sends; end a typed line with \\ for a new line; Ctrl+C clears the input`);
 console.log('Disable Console auto-recharge and check promotional balance BEFORE proceeding. Cost figures are local estimates, not billing caps.');
-const reader=promptReader();
+// Prompts are yellow and what the user types or pastes is blue, so input stands apart from the model's replies.
+const reader=promptReader({promptStyle:'yellow',inputStyle:'blue'});
 if((await reader.read('Confirm billing checks completed (yes/no): '))?.trim()!=='yes'){reader.close();process.exit(0);}
 try{
  while(budget-spent>=minCallCost){
