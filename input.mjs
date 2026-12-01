@@ -35,6 +35,7 @@ export function promptReader({input=process.stdin,output=process.stdout,pasteGap
  const rl=createInterface({input,output,terminal:Boolean(input.isTTY&&output.isTTY)});
  const piped=!input.isTTY,queued=[]; // queued: piped lines not yet asked for
  let pasting=false,lastPaste=-Infinity,backslashTyped=false,ended=false,current=null; // current: the prompt being answered
+ let interrupt=null; // set while something that Ctrl+C should stop is running
  const onData=chunk=>{
   const s=String(chunk),now=Date.now();
   pasting=rl.terminal&&((/[\r\n]/.test(s)&&!ENTER.test(s))||now-lastPaste<pasteGap);
@@ -51,8 +52,10 @@ export function promptReader({input=process.stdin,output=process.stdout,pasteGap
   else if(backslashTyped&&line.endsWith('\\')){backslashTyped=false;current.lines.push(line.slice(0,-1));more();}
   else{current.lines.push(line);finish(current.lines.join('\n'));}
  });
- // Ctrl+C clears the input entered so far; on an empty prompt it ends input, as readline does by default.
+ // Ctrl+C clears the input entered so far; on an empty prompt it ends input, as readline does by default. While no
+ // prompt is shown and an interrupt handler is set, it calls the handler instead.
  rl.on('SIGINT',()=>{
+  if(!current&&interrupt){interrupt();return;}
   if(!current||(!current.lines.length&&!rl.line)){rl.close();return;}
   current.lines=[];
   rl.write(null,{ctrl:true,name:'e'});rl.write(null,{ctrl:true,name:'u'});
@@ -70,6 +73,8 @@ export function promptReader({input=process.stdin,output=process.stdout,pasteGap
    if(ended) return Promise.resolve(null);
    return new Promise(resolve=>{current={prompt:showPrompt(prompt),lines:[],resolve};rl.setPrompt(current.prompt);rl.prompt();});
   },
+  // fn is called for Ctrl+C while no prompt is shown, in place of ending input; null restores that.
+  onInterrupt:fn=>{interrupt=fn;},
   close:()=>rl.close(),
  };
 }

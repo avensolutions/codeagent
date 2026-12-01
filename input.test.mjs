@@ -228,6 +228,25 @@ test('Ctrl+C on an empty prompt ends input',async()=>{
  assert.equal(await t.reader.read('> '),null);
 });
 
+test('Ctrl+C while no prompt is shown calls the interrupt handler, when one is set',async()=>{
+ const t=terminal();
+ const first=t.reader.read('> ');
+ await t.type('one','\r');
+ assert.equal(await first,'one');
+ let interrupts=0;
+ t.reader.onInterrupt(()=>interrupts++);
+ await t.type('\x03');
+ assert.equal(interrupts,1);
+ const second=t.reader.read('> '); // input has not ended, and Ctrl+C at a prompt still clears the input
+ await t.type('wrong','\x03');
+ assert.equal(interrupts,1);
+ await t.type('two','\r');
+ assert.equal(await second,'two');
+ t.reader.onInterrupt(null);
+ await t.type('\x03');
+ assert.equal(await t.reader.read('> '),null);
+});
+
 test('the next prompt starts empty with its own prompt text',async()=>{
  const t=terminal();
  const first=t.reader.read('> ');
