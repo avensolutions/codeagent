@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {setTimeout as sleep} from 'node:timers/promises';
-import {findPowerShell,runCommand,outputBuffer,visible,noControls} from './shell.mjs';
+import {findPowerShell,runCommand,removeCommand,outputBuffer,visible,noControls} from './shell.mjs';
 
 const shell=findPowerShell();
 const skip=shell?false:'PowerShell is not installed';
@@ -45,6 +45,22 @@ test('quotes, line breaks and other special characters reach PowerShell unchange
  const text='double "quoted" \'single\' back\\slash trailing\\" %PATH% ^ & | < > ; ` $x \\';
  const r=await run(`$s=@'\n${text}\n'@\n[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($s))`);
  assert.equal(Buffer.from(r.output,'base64').toString('utf8'),text);
+});
+
+test('removeCommand deletes exactly the path it names',{skip},async()=>{
+ const tmp=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'codeagent-shell-')));
+ try{
+  // wildcards, quotes (straight and curly), a subexpression and a separator, which must all be taken literally
+  const names=['[ab].txt',"it's.txt",`curly${String.fromCodePoint(0x2019)}.txt`,'$(1+1) `n; x.txt','dir'];
+  for(const name of names.slice(0,-1)) await fs.writeFile(path.join(tmp,name),'');
+  await fs.mkdir(path.join(tmp,'dir'));await fs.writeFile(path.join(tmp,'dir','x.txt'),'');
+  for(const name of ['a.txt','keep.txt']) await fs.writeFile(path.join(tmp,name),'');
+  const command=names.map(name=>removeCommand({path:path.join(tmp,name),dir:name==='dir'})).join('\n');
+  const r=await run(command);
+  assert.deepEqual([r.output,r.exitCode],['',0]);
+  assert.deepEqual((await fs.readdir(tmp)).sort(),['a.txt','keep.txt']);
+ }finally{await fs.rm(tmp,{recursive:true,force:true});}
+ assert.equal(removeCommand({path:"C:\\it's",dir:true}),"Remove-Item -LiteralPath 'C:\\it''s' -Recurse -Force");
 });
 
 test('output that is not ASCII arrives as written',{skip},async()=>{

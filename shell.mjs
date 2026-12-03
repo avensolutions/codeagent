@@ -31,6 +31,10 @@ export const visible=text=>text.replace(/\r\n/g,'\n').replace(/(?![\n\t])[\p{Cc}
 // such as the escape that starts a terminal sequence, are shown by their code point.
 export const noControls=text=>text.replace(/(?![\n\t])\p{Cc}/gu,codePoint);
 
+// The delete that the operator can paste into a PowerShell terminal. PowerShell takes curly single quotes as quotes too,
+// so they are doubled like the straight one. -Force covers hidden and read-only files, which codeagent deletes as well.
+export const removeCommand=({path,dir})=>`Remove-Item -LiteralPath '${path.replace(/['\u2018\u2019\u201a\u201b]/g,'$&$&')}'${dir?' -Recurse':''} -Force`;
+
 // Keeps the start and the end of the output, so a long run cannot fill the conversation or memory.
 export function outputBuffer(head=HEAD,tail=TAIL){
  let start='',end='',total=0;
