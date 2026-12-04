@@ -9,7 +9,7 @@ import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
 import {basename,dirname,join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {styleText} from 'node:util';
+import {parseArgs,styleText} from 'node:util';
 import {parseInput,promptReader} from './input.mjs';
 import {policy,pointsOutside,deletes,inside} from './policy.mjs';
 import {findPowerShell,runCommand,removeCommand,visible,noControls,DEFAULT_TIMEOUT,MAX_TIMEOUT,MAX_COMMAND} from './shell.mjs';
@@ -28,6 +28,9 @@ const fail=msg=>{console.error(`${err('red','Error:')} ${msg}`);process.exit(1);
 const envVar=n=>err('yellow',n);
 const money=n=>`$${n.toFixed(4)}`;
 const installDir=dirname(fileURLToPath(import.meta.url));
+let options; // a misspelled option is an error, so that it cannot go unnoticed
+try{options=parseArgs({options:{yolo:{type:'boolean',default:false}}}).values;}
+catch(e){fail(`${e.message.split('. ')[0]}. Usage: codeagent [--yolo]`);}
 const {version}=JSON.parse(await readFile(new URL('./package.json',import.meta.url),'utf8'));
 
 const key=process.env.ANTHROPIC_API_KEY;
@@ -66,11 +69,28 @@ const webSummary=!web?'off (set CODEAGENT_WEB_DOMAINS to enable)':searchDomains?
 const p=await policy(process.cwd());
 const shell=findPowerShell(); // null when PowerShell is not installed; the model then has no command tool
 const shellSummary=shell?`PowerShell ${shell.version} (${shell.exe})`:'off (PowerShell not found)';
+const callLimit=()=>p.mode==='yolo'?'any number of':maxCalls;
 const accessSummary=()=>({
  ask:`each ${shell?'command, ':''}delete, rename and new directory needs your approval (/full on or /yolo on to stop asking)`,
  full:'full access: every operation inside the approved roots runs without asking (/full off to end it)',
  yolo:'yolo mode: every operation in any directory runs without asking, except deletes, which are put to you at the end of a response (/yolo off to end it)',
 })[p.mode];
+
+// The startup lines and /help list these; the loop at the end of this file runs them.
+const COMMANDS=[
+ ['/help','list these commands'],
+ ['/add <directory>','add a directory that the model may read, and also change with full access'],
+ ['/roots','show the project root and the added directories'],
+ ['/full on|off','full access: run every operation inside the approved roots without asking'],
+ ['/yolo on|off','yolo mode: work unattended in any directory without asking, except for deletes'],
+ ['/cost','show the estimated spend and the limit of this session'],
+ ['/memory','show the memory folder and its files'],
+ ['/info','show the version, model, limits, access mode and other settings'],
+ ['/reset','start a new conversation; spend, added directories, access mode and memory are kept'],
+ ['/exit','end the session'],
+];
+const INPUT_HELP='pasted line breaks are kept and Enter sends; end a typed line with \\ for a new line; Ctrl+C clears the input, and ends the session when there is none';
+const help=()=>`Commands, each on a line of its own:\n${COMMANDS.map(([name,what])=>`  ${name.padEnd(18)}${what}`).join('\n')}\n/full or /yolo without on or off shows the access mode. Anything else you type goes to the model.\nInput: ${INPUT_HELP}.\nWhile a prompt runs: Ctrl+C stops a running command; otherwise it stops the prompt in yolo mode, or ends the session after the prompt.\nApproval question: y = yes, n = no (or type why not), /full on or /yolo on = yes and stop asking.\nDelete question at the end of a response in yolo mode: y = yes, n = no, or type your next prompt.\nStart with codeagent --yolo to have yolo mode on from the start.`;
 
 // Memory persists per project, outside the project folder, across /reset and sessions.
 const memoryBase=resolve(process.env.CODEAGENT_MEMORY_DIR||join(homedir(),'.codeagent','memory'));
@@ -147,11 +167,12 @@ async function runTool(use){
 // mode (/yolo on) never asks here: it allows everything but deletes, which are kept out before this point.
 // A refusal is thrown, which reaches the model as the tool's error.
 let inputEnded=false; // the operator ended input at an approval question, which also stops the prompt
+const ask=async question=>{while(true){const answer=await reader.read(question);if(answer?.trim()!=='/help')return answer;console.log(help());}};
 async function approve(question,exception){
  if(p.mode==='yolo'||(p.mode==='full'&&!exception)) return;
  if(exception) console.log(out('yellow',exception));
  if(!process.stdin.isTTY) throw Error(`Not done: ${exception?`${exception} `:''}There is no terminal to ask the operator for approval${p.mode==='full'?'':', and full access is off'}.`);
- const answer=(await reader.read(`${visible(question).replaceAll('\n','<U+000A>')}? y = yes, n = no (or type why not), ${p.mode==='full'?'':'/full on or '}/yolo on = yes and stop asking: `))?.trim();
+ const answer=(await ask(`${visible(question).replaceAll('\n','<U+000A>')}? y = yes, n = no (or type why not), ${p.mode==='full'?'':'/full on or '}/yolo on = yes and stop asking: `))?.trim();
  if(answer===undefined){inputEnded=true;throw Error('Not done: the operator ended the session.');}
  const on=/^\/(full|yolo)\s+on$/i.exec(answer)?.[1].toLowerCase();
  if(on&&on!==p.mode){setMode(on);return;}
@@ -195,7 +216,7 @@ async function confirmDeletes(){
   return `[codeagent] Recommended deletes: ${text}${gone.length?` Gone: ${JSON.stringify(gone)}.`:''}${there.length?` Still there: ${JSON.stringify(there)}.`:''}`;
  };
  if(!process.stdin.isTTY){console.log('Nothing was deleted: there is no terminal to ask for your approval.');return {note:await left('the operator was not asked, because there is no terminal.')};}
- const answer=await reader.read(`Would you like me to delete these files${items.some(i=>i.dir)?' and directories':''}? y = yes, n = no, or type your next prompt: `);
+ const answer=await ask(`Would you like me to delete these files${items.some(i=>i.dir)?' and directories':''}? y = yes, n = no, or type your next prompt: `);
  if(answer===null) return {input:null};
  if(!/^(y|yes)$/i.test(answer.trim())) return {note:await left('the operator did not approve them.'),...(/^(n|no)?$/i.test(answer.trim())?{}:{input:answer})};
  for(const {path,dir} of items){
@@ -292,7 +313,7 @@ function info(){
   `Source:       ${installDir} (${source})`,
   `Runtime:      Node ${process.version}, @anthropic-ai/sdk ${SDK_VERSION}`,
   `Model:        ${model}${fallback?' (refusal fallback on)':''}, $${inPrice} / $${outPrice} per million input / output tokens`,
-  `Limits:       $${budget} per session; $${turnBudget} and ${p.mode==='yolo'?'any number of':maxCalls} model calls per prompt`,
+  `Limits:       $${budget} per session; $${turnBudget} and ${callLimit()} model calls per prompt`,
   `Web:          ${webSummary}`,
   `Shell:        ${shellSummary}`,
   `Access:       ${accessSummary()}`,
@@ -389,8 +410,10 @@ async function runPrompt(input){
  return {status,cost,endSession};
 }
 
-console.log(`codeagent ${version} | ${model}${fallback?' (refusal fallback on)':''}\nProject: ${p.root}\nAPI key configured: ${key.slice(0,11)}...${key.slice(-4)} (not yet verified by server)\nLimits: $${budget} per session; $${turnBudget} and ${maxCalls} model calls per prompt (cost figures are estimates)\nWeb: ${webSummary}\nShell: ${shellSummary}\nAccess: ${accessSummary()}\nMemory: ${memoryDir}\nInstructions: ${instructionsSummary}\nCommands: /add <directory>, /roots, /full on|off, /yolo on|off, /cost, /memory, /info, /reset, /exit\nInput: pasted line breaks are kept and Enter sends; end a typed line with \\ for a new line; Ctrl+C clears the input`);
+if(options.yolo) p.mode='yolo'; // after START_NOTE, so the first prompt tells the model
+console.log(`codeagent ${version} | ${model}${fallback?' (refusal fallback on)':''}\nProject: ${p.root}\nAPI key configured: ${key.slice(0,11)}...${key.slice(-4)} (not yet verified by server)\nLimits: $${budget} per session; $${turnBudget} and ${callLimit()} model calls per prompt (cost figures are estimates)\nWeb: ${webSummary}\nShell: ${shellSummary}\nAccess: ${accessSummary()}\nMemory: ${memoryDir}\nInstructions: ${instructionsSummary}\nCommands: ${COMMANDS.map(([name])=>name).join(', ')}\nInput: ${INPUT_HELP}`);
 console.log('Disable Console auto-recharge and check promotional balance BEFORE proceeding. Cost figures are local estimates, not billing caps.');
+if(options.yolo) setMode('yolo'); // prints what it allows
 // Prompts are yellow and what the user types or pastes is blue, so input stands apart from the model's replies.
 const reader=promptReader({promptStyle:'yellow',inputStyle:'blue'});
 if((await reader.read('Confirm billing checks completed (yes/no): '))?.trim()!=='yes'){reader.close();process.exit(0);}
@@ -405,6 +428,7 @@ try{
   const {text:input,command:cmd}=parseInput(text);
   if(!input) continue;
   if(cmd==='/exit') break;
+  if(cmd==='/help'){console.log(help());continue;}
   if(cmd==='/cost'){console.log(`Estimated ${money(spent)} / $${budget}`);continue;}
   if(cmd==='/roots'){console.log(p.root,[...p.refs]);continue;}
   if(cmd==='/info'){console.log(info());continue;}
@@ -421,7 +445,7 @@ try{
    else console.log(`Access: ${accessSummary()}.${set==='off'?'':` Use /${name} on or /${name} off.`}`);
    continue;
   }
-  if(cmd){console.log('Unknown command');continue;}
+  if(cmd){console.log('Unknown command. /help lists the commands.');continue;}
   stopping=false;reader.onInterrupt(stopPrompt);
   const r=await runPrompt(input);
   reader.onInterrupt(null);

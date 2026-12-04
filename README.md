@@ -35,16 +35,50 @@ $env:CODEAGENT_MODEL = 'claude-fable-5-2'
 codeagent.cmd
 ```
 
+### Environment variables
+
+- `ANTHROPIC_API_KEY` (required): a Console API key (`sk-ant-...`). There is no login fallback.
 - `CODEAGENT_BUDGET_USD` (required): estimated spend limit for one session.
 - `CODEAGENT_TURN_USD` (default `0.50`): estimated spend limit for one prompt.
 - `CODEAGENT_MAX_CALLS` (default `10`): most model calls one prompt can make. When a prompt reaches it, tool results so far are kept and you can send "continue". It does not apply in yolo mode.
 - `CODEAGENT_MODEL` (default `claude-fable-5-2`): must be one of the models priced in `pricing.mjs`. Update that file when prices change or to add a model.
 - `CODEAGENT_WEB_DOMAINS` (default: web off): domains the model may search and fetch, separated by commas or spaces, without a scheme, for example `docs.databricks.com, learn.microsoft.com, github.com/databricks`. Subdomains are included. Search accepts paths; fetch uses the hostnames only. `*` allows any domain.
 - `CODEAGENT_MEMORY_DIR` (default `~/.codeagent/memory`): where memory is kept, in one folder per project.
+- `CODEAGENT_SYSTEM_PROMPT` (default `system.md` in the installation directory): another Markdown file to use as the base of the system prompt.
+- `NO_COLOR`: set to any value to leave out colors.
+
+### Command line options
+
+`codeagent` takes one option, and any other argument is an error:
+
+- `--yolo`: start with yolo mode on (see "Yolo mode"). It stays on until you turn it off with `/yolo off`, `/full on` or `/full off`, or the session ends. The billing confirmation is still asked.
+
+```powershell
+codeagent.cmd --yolo
+```
+
+### Startup
 
 The startup shows a masked key and asks you to confirm the billing preflight. The key is passed to the SDK client as its only credential, every other `ANTHROPIC_*` environment variable is removed at startup, and the API URL is fixed to https://api.anthropic.com. The server first checks the key on your first prompt. This is not an independent verification of server-side billing or API-key identity. Check Console after the initial test.
 
 ## REPL
+
+Commands are typed at the prompt, each on a line of its own. `/help` lists them in the session.
+
+| Command | What it does |
+| --- | --- |
+| `/help` | List the commands and what Ctrl+C and the answers to questions do. Also works at an approval or delete question, which is then asked again. |
+| `/add <directory>` | Add a directory that the model may read, and also change with full access. |
+| `/roots` | Show the project root and the added directories. |
+| `/full on`, `/full off` | Turn full access on, or go back to asking (see "Commands, approval and full access"). `/full` alone shows the access mode. |
+| `/yolo on`, `/yolo off` | Turn yolo mode on, or go back to asking (see "Yolo mode"). `/yolo` alone shows the access mode. |
+| `/cost` | Show the estimated spend and the limit of this session. |
+| `/memory` | Show the memory folder and its files. |
+| `/info` | Show the version, model, limits, access mode and other settings. |
+| `/reset` | Start a new conversation. Spend, added directories, access mode and memory are kept. |
+| `/exit` | End the session. |
+
+An example session:
 
 ```text
 codeagent> /add C:\LocalGitRepos\reference-project
@@ -69,7 +103,7 @@ Reference directories must be explicitly added by the operator (not silently gra
 
 Each prompt runs a loop: send the conversation, run any tool calls locally, send the results back, and repeat until the model finishes, the prompt budget runs out, or `CODEAGENT_MAX_CALLS` calls have been made. Responses are printed as they stream in. While the model is thinking or writing a tool call, a status line shows what it is doing and for how long, and after each call that leads to tool use, a line shows that call's estimated cost. Prompt caching is on, so the earlier part of the conversation is billed at the cache-read rate on later calls. The system prompt and tool definitions stay fixed for the session, because the API rejects the model's earlier reasoning if either changes mid-conversation. On models listed in `FALLBACK_MODELS` in `pricing.mjs`, the server-side refusal fallback is on: if the model declines a request, the API retries it on a fallback model, billed at that model's rates. A prompt that is still declined is removed from the conversation. The API can pause a long web tool run; codeagent resumes it by sending the conversation back unchanged, because the API rejects a new message after a paused run. If a prompt stops at its call or budget limit right after a pause, the next prompt resumes the run first: "continue" only resumes it, and any other message is sent once the run has finished.
 
-Edit `system.md` in the installation directory, or set `CODEAGENT_SYSTEM_PROMPT` to another Markdown file. Configuration is via environment variables. No API key fallback is intended.
+Edit `system.md` in the installation directory, or set `CODEAGENT_SYSTEM_PROMPT` to another Markdown file. Configuration is via environment variables and the `--yolo` option. No API key fallback is intended.
 
 ## Commands, approval and full access
 
@@ -92,7 +126,7 @@ The model is told about the access mode: the system prompt describes approval, f
 
 ## Yolo mode
 
-Yolo mode is for long unattended runs. Only you can turn it on, with `/yolo on` at the prompt or at an approval question; there is no environment variable for it and it is off in every new session. `/yolo off` goes back to asking, `/full on` goes to full access and `/yolo` shows which mode is in effect. While it is on, the prompt reads `codeagent (yolo)> `. `/reset` does not change it. With yolo mode on:
+Yolo mode is for long unattended runs. Only you can turn it on: with `/yolo on` at the prompt or at an approval question, or by starting with `codeagent --yolo`. There is no environment variable for it, and without `--yolo` it is off in every new session. `/yolo off` goes back to asking, `/full on` goes to full access and `/yolo` shows which mode is in effect. While it is on, the prompt reads `codeagent (yolo)> `. `/reset` does not change it. With yolo mode on:
 
 - The model runs any PowerShell command without asking, including ones that point outside the approved roots. Commands still start in the project root; the model uses `Set-Location` to run one from another directory.
 - The file tools read, create, change, rename and move files in any directory on the system, with your account's permissions. Symlinks and hard links are followed, and `.git`, `.claude` and `node_modules` are open to direct use (searches still skip them). Files that hold credentials (`.env`, `.ssh`, `.aws`, `.npmrc`, `credentials`, key and certificate files) stay blocked for the file tools, also behind a link.
@@ -139,6 +173,6 @@ The version in `package.json` follows semver and is shown at startup and by `/in
 
 ## Validation
 
-`npm test` runs the path policy, cost calculation, input and shell tests. The policy tests cover MakeDir, Rename and Delete, full access, yolo mode, and the text checks for commands that point outside the roots and for commands that delete. The shell tests run real PowerShell commands (quoting, the delete commands shown in yolo mode, text that is not ASCII, errors, timeouts, stopping a command with the processes it started) and are skipped when PowerShell is not installed; they pass with PowerShell 7.7 and with Windows PowerShell 5.1 on Windows 11, and have not been run under WSL or Linux. Approval and full access were checked for 0.6.0 by running `cli.mjs` against a local fake API, once through a simulated terminal (approving, declining with and without a reason, `/full on` and `/full off`, commands that point outside the roots, a timeout, Ctrl+C during a command and at an approval question) and once with piped input. Yolo mode was checked for 0.7.0 in the same way: work outside the project, a refused delete command, more calls than `CODEAGENT_MAX_CALLS`, each answer to the delete question, switching between modes, `/yolo on` at an approval question, Ctrl+C during a model call, and piped input. None of this has been run against the live API, so how well the model follows the yolo mode instructions is untested. The input tests type and paste into a simulated terminal, including Markdown with fences, inline code, blockquotes and trailing backslashes, with CR, CRLF and LF line breaks. The request loop has been checked against a local fake API (tool calls, refusals, fallbacks, API errors, budget limits, web search and fetch, paused server tool runs including a pause that lands on the call or budget limit, memory, compaction). The live API has confirmed billing against promotional credits and the budget limits; the memory, web and compaction features had not been run live when 0.3.0 was released.
+`npm test` runs the path policy, cost calculation, input and shell tests. The policy tests cover MakeDir, Rename and Delete, full access, yolo mode, and the text checks for commands that point outside the roots and for commands that delete. The shell tests run real PowerShell commands (quoting, the delete commands shown in yolo mode, text that is not ASCII, errors, timeouts, stopping a command with the processes it started) and are skipped when PowerShell is not installed; they pass with PowerShell 7.7 and with Windows PowerShell 5.1 on Windows 11, and have not been run under WSL or Linux. Approval and full access were checked for 0.6.0 by running `cli.mjs` against a local fake API, once through a simulated terminal (approving, declining with and without a reason, `/full on` and `/full off`, commands that point outside the roots, a timeout, Ctrl+C during a command and at an approval question) and once with piped input. Yolo mode was checked for 0.7.0 in the same way: work outside the project, a refused delete command, more calls than `CODEAGENT_MAX_CALLS`, each answer to the delete question, switching between modes, `/yolo on` at an approval question, Ctrl+C during a model call, and piped input. `--yolo` and `/help` were checked for 0.8.0 in the same way. None of this has been run against the live API, so how well the model follows the yolo mode instructions is untested. The input tests type and paste into a simulated terminal, including Markdown with fences, inline code, blockquotes and trailing backslashes, with CR, CRLF and LF line breaks. The request loop has been checked against a local fake API (tool calls, refusals, fallbacks, API errors, budget limits, web search and fetch, paused server tool runs including a pause that lands on the call or budget limit, memory, compaction). The live API has confirmed billing against promotional credits and the budget limits; the memory, web and compaction features had not been run live when 0.3.0 was released.
 
 SDK: https://www.npmjs.com/package/@anthropic-ai/sdk
