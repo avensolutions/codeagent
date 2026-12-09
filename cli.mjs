@@ -337,7 +337,8 @@ const accessNote=()=>`[codeagent] Added roots: ${JSON.stringify([...p.refs])}. $
  yolo:'Yolo mode is on: every operation in any directory is allowed without asking the operator, except deletes. Work on your own until the task is finished',
 }[p.mode]}.`;
 const START_NOTE=accessNote(); // no added roots, full access and yolo mode off, which is what the system prompt describes
-let messages=[],noted=START_NOTE,deleteNote=null,spent=0,paused=false;
+// unreported: failed requests that may have been billed without a usage report, so spent cannot include them.
+let messages=[],noted=START_NOTE,deleteNote=null,spent=0,unreported=0,paused=false;
 const accessChange=()=>{const note=accessNote();if(note===noted)return [];noted=note;return [{type:'text',text:note}];};
 
 // Ctrl+C while a prompt runs and no command does. In yolo mode it stops the prompt after the current step, since the
@@ -351,7 +352,7 @@ function stopPrompt(){
 
 async function runPrompt(input){
  const cap=Math.min(budget-spent,turnBudget),start=messages.length,prevNoted=noted,prevDeleteNote=deleteNote,prevPaused=paused;
- let cost=0,calls=0,status='done',rollback=false,endSession=false;
+ let cost=0,calls=0,status='done',rollback=false,failed=false;
  const userMessage=()=>{
   const content=accessChange();
   if(deleteNote){content.push({type:'text',text:deleteNote});deleteNote=null;}
@@ -376,11 +377,12 @@ async function runPrompt(input){
    view.done();
   }catch(e){
    view.done();
-   // A 4xx is a rejected request with nothing generated. Anything else (5xx, dropped stream, network) may have
-   // been billed without a usage report, so the session ends to avoid untracked spending.
+   // A 4xx is a rejected request with nothing generated. Anything else (5xx, timeout, dropped stream, network) may
+   // have been billed without a usage report. The SDK has already retried what it retries, so the prompt stops here,
+   // but the session and the conversation are kept, including a prompt that got no response, so "continue" retries.
    const rejected=e instanceof Anthropic.APIError&&e.status>=400&&e.status<500;
    console.error(`${err('red','API error:')} ${e.status?`${e.status} `:''}${e.error?.error?.message??e.message}`);
-   status='API error';endSession=!rejected;break;
+   status=rejected?'API error':'API error; the conversation is kept';failed=!rejected;break;
   }
   calls++;
   const callCost=costOf(msg,model);cost+=callCost;spent+=callCost;
@@ -406,8 +408,8 @@ async function runPrompt(input){
   if(inputEnded){status='stopped: input ended at an approval question';break;}
  }
  if(held) status+='; your message was not sent because the paused web tool run has not finished. Send "continue" to resume it, then send your message again';
- if(rollback||!calls){messages.length=start;noted=prevNoted;deleteNote=prevDeleteNote;paused=prevPaused;recommended.clear();}
- return {status,cost,endSession};
+ if(rollback||(!calls&&!failed)){messages.length=start;noted=prevNoted;deleteNote=prevDeleteNote;paused=prevPaused;recommended.clear();}
+ return {status,cost,failed};
 }
 
 if(options.yolo) p.mode='yolo'; // after START_NOTE, so the first prompt tells the model
@@ -429,7 +431,7 @@ try{
   if(!input) continue;
   if(cmd==='/exit') break;
   if(cmd==='/help'){console.log(help());continue;}
-  if(cmd==='/cost'){console.log(`Estimated ${money(spent)} / $${budget}`);continue;}
+  if(cmd==='/cost'){console.log(`Estimated ${money(spent)} / $${budget}${unreported?`, not counting ${unreported} failed request${unreported===1?'':'s'} that may have been billed without a usage report`:''}`);continue;}
   if(cmd==='/roots'){console.log(p.root,[...p.refs]);continue;}
   if(cmd==='/info'){console.log(info());continue;}
   if(cmd==='/memory'){console.log(await listMemory());continue;}
@@ -450,13 +452,16 @@ try{
   const r=await runPrompt(input);
   reader.onInterrupt(null);
   console.log(`Result: ${r.status}; estimated ${money(r.cost)}; accumulated ${money(spent)}`);
+  if(r.failed){
+   unreported++;
+   console.error(err('yellow','The failed request may have been billed without a usage report, so the estimate does not include it; check the Console. Send "continue" to retry, or /exit to end the session.'));
+  }
   if(recommended.size&&!inputEnded){
    const d=await confirmDeletes();
    deleteNote=d.note??deleteNote;
    if(d.input===null) break;
    typed=d.input;
   }
-  if(r.endSession){console.error('The failed request may have been billed without a usage report; ending the session. Check the Console before restarting.');break;}
  }
  if(budget-spent<minCallCost) console.log(`Session budget reached (estimated ${money(spent)} of $${budget}).`);
 }finally{reader.close();}
