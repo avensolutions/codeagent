@@ -41,6 +41,7 @@ const budget=usd('CODEAGENT_BUDGET_USD');
 const turnBudget=usd('CODEAGENT_TURN_USD','0.50');
 const count=(name,fallback)=>{const raw=process.env[name]||String(fallback);const n=Number(raw);if(!Number.isInteger(n)||n<1)fail(`${envVar(name)} must be a whole number of 1 or more, got "${raw}".`);return n;};
 const maxCalls=count('CODEAGENT_MAX_CALLS',10); // model calls per prompt
+const maxCallsSet=Boolean(process.env.CODEAGENT_MAX_CALLS); // yolo mode applies the call limit only when it is set
 const model=process.env.CODEAGENT_MODEL||'claude-fable-5-2';
 if(!PRICES[model]) fail(`${envVar('CODEAGENT_MODEL')} is "${model}", which has no price data for cost tracking. Use one of: ${Object.keys(PRICES).join(', ')}.`);
 const fallback=FALLBACK_MODELS.has(model);
@@ -69,7 +70,8 @@ const webSummary=!web?'off (set CODEAGENT_WEB_DOMAINS to enable)':searchDomains?
 const p=await policy(process.cwd());
 const shell=findPowerShell(); // null when PowerShell is not installed; the model then has no command tool
 const shellSummary=shell?`PowerShell ${shell.version} (${shell.exe})`:'off (PowerShell not found)';
-const callLimit=()=>p.mode==='yolo'?'any number of':maxCalls;
+const callsCapped=()=>p.mode!=='yolo'||maxCallsSet;
+const callLimit=()=>callsCapped()?maxCalls:'any number of';
 const accessSummary=()=>({
  ask:`each ${shell?'command, ':''}delete, rename and new directory needs your approval (/full on or /yolo on to stop asking)`,
  full:'full access: every operation inside the approved roots runs without asking (/full off to end it)',
@@ -183,7 +185,7 @@ function setMode(mode){
  const was=p.mode;
  p.mode=mode;
  if(mode==='full') console.log(out('yellow',`${was==='yolo'?'Yolo mode is off and full':'Full'} access is on. Every operation inside these directories now runs without asking, including deletes, renames and PowerShell commands: ${[p.root,...p.refs].join(', ')}. /full off ends it.`));
- else if(mode==='yolo') console.log(out('yellow',`Yolo mode is on. The model now ${shell?'runs any command and ':''}creates, changes, renames and moves files in any directory on this system without asking, with your account's permissions. Deletes wait: they are listed at the end of a response for your approval. That is a check of what the model asks for, not a sandbox: a script or program that it runs can still delete files. CODEAGENT_MAX_CALLS does not apply, but a prompt still stops at $${turnBudget} (CODEAGENT_TURN_USD) and the session at $${budget} (CODEAGENT_BUDGET_USD). Ctrl+C stops the prompt after the current step. /yolo off ends it.`));
+ else if(mode==='yolo') console.log(out('yellow',`Yolo mode is on. The model now ${shell?'runs any command and ':''}creates, changes, renames and moves files in any directory on this system without asking, with your account's permissions. Deletes wait: they are listed at the end of a response for your approval. That is a check of what the model asks for, not a sandbox: a script or program that it runs can still delete files. ${maxCallsSet?`A prompt stops after ${maxCalls} model call${maxCalls===1?'':'s'} (CODEAGENT_MAX_CALLS) or at $${turnBudget} (CODEAGENT_TURN_USD), and the session at $${budget} (CODEAGENT_BUDGET_USD).`:`CODEAGENT_MAX_CALLS is not set, so it does not apply, but a prompt still stops at $${turnBudget} (CODEAGENT_TURN_USD) and the session at $${budget} (CODEAGENT_BUDGET_USD).`} Ctrl+C stops the prompt after the current step. /yolo off ends it.`));
  else console.log(`${was==='yolo'?'Yolo mode':'Full access'} is off. Each command, delete, rename and new directory needs your approval, and added directories are read-only.`);
 }
 
@@ -364,8 +366,8 @@ async function runPrompt(input){
  if(!paused) messages.push(userMessage());
  while(true){
   if(stopping){status='stopped by the operator (Ctrl+C); what was done so far is kept, so send "continue" to carry on';break;}
-  // Yolo mode is for long unattended runs, so only the spending limits end a prompt there.
-  if(calls>=maxCalls&&p.mode!=='yolo'){status=`stopped after ${maxCalls} model call${maxCalls===1?'':'s'} (CODEAGENT_MAX_CALLS); tool results so far are kept, so send "continue" to carry on`;break;}
+  // Yolo mode is for long unattended runs, so there the call limit applies only when CODEAGENT_MAX_CALLS is set.
+  if(callsCapped()&&calls>=maxCalls){status=`stopped after ${maxCalls} model call${maxCalls===1?'':'s'} (CODEAGENT_MAX_CALLS); tool results so far are kept, so send "continue" to carry on`;break;}
   const maxTokens=Math.min(MAX_OUTPUT,Math.floor((cap-cost)*1e6/outPrice));
   if(maxTokens<MIN_OUTPUT){status='prompt budget used up';break;}
   let msg;

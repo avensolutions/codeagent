@@ -40,7 +40,7 @@ codeagent.cmd
 - `ANTHROPIC_API_KEY` (required): a Console API key (`sk-ant-...`). There is no login fallback.
 - `CODEAGENT_BUDGET_USD` (required): estimated spend limit for one session.
 - `CODEAGENT_TURN_USD` (default `0.50`): estimated spend limit for one prompt.
-- `CODEAGENT_MAX_CALLS` (default `10`): most model calls one prompt can make. When a prompt reaches it, tool results so far are kept and you can send "continue". It does not apply in yolo mode.
+- `CODEAGENT_MAX_CALLS` (default `10`): most model calls one prompt can make. When a prompt reaches it, tool results so far are kept and you can send "continue". In yolo mode it applies only when you set it; the default of 10 does not.
 - `CODEAGENT_MODEL` (default `claude-fable-5-2`): must be one of the models priced in `pricing.mjs`. Update that file when prices change or to add a model.
 - `CODEAGENT_WEB_DOMAINS` (default: web off): domains the model may search and fetch, separated by commas or spaces, without a scheme, for example `docs.databricks.com, learn.microsoft.com, github.com/databricks`. Subdomains are included. Search accepts paths; fetch uses the hostnames only. `*` allows any domain.
 - `CODEAGENT_MEMORY_DIR` (default `~/.codeagent/memory`): where memory is kept, in one folder per project.
@@ -133,7 +133,7 @@ Yolo mode is for long unattended runs. Only you can turn it on: with `/yolo on` 
 - The model runs any PowerShell command without asking, including ones that point outside the approved roots. Commands still start in the project root; the model uses `Set-Location` to run one from another directory.
 - The file tools read, create, change, rename and move files in any directory on the system, with your account's permissions. Symlinks and hard links are followed, and `.git`, `.claude` and `node_modules` are open to direct use (searches still skip them). Files that hold credentials (`.env`, `.ssh`, `.aws`, `.npmrc`, `credentials`, key and certificate files) stay blocked for the file tools, also behind a link.
 - The model is told to work on its own: not to ask questions or report partial progress, to note its assumptions and progress in memory, and to finish with one message that says what was done, assumed and left over.
-- `CODEAGENT_MAX_CALLS` does not apply. The spending limits do: a prompt stops at `CODEAGENT_TURN_USD` (default `0.50`) and the session at `CODEAGENT_BUDGET_USD`, so raise the first one for a long run.
+- `CODEAGENT_MAX_CALLS` applies only when you set it, so a prompt with it unset can make any number of model calls. The spending limits always apply: a prompt stops at `CODEAGENT_TURN_USD` (default `0.50`) and the session at `CODEAGENT_BUDGET_USD`, so raise the first one for a long run. Set `CODEAGENT_MAX_CALLS` as well to stop a run after that many calls; it is read when codeagent starts.
 - Ctrl+C stops the prompt after the current step and keeps what was done, so you can send "continue" or something else. While a command runs, the first Ctrl+C stops the command only.
 
 Deletes still need your approval, and they do not hold up the run. A Delete call in yolo mode deletes nothing; it recommends the path to you, and the model is told to do that only when the delete is required or reasonable. A PowerShell command that looks like a delete is refused. When the response has ended, you see the recommended deletes as commands you can paste into another PowerShell terminal, followed by a question:
