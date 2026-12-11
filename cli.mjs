@@ -14,6 +14,7 @@ import {parseInput,promptReader} from './input.mjs';
 import {policy,pointsOutside,deletes,inside} from './policy.mjs';
 import {findPowerShell,runCommand,removeCommand,visible,noControls,DEFAULT_TIMEOUT,MAX_TIMEOUT,MAX_COMMAND} from './shell.mjs';
 import {PRICES, FALLBACK_MODELS, FALLBACK_OUTPUT_PRICE, costOf, priceOf} from './pricing.mjs';
+import {parseLimit,NO_LIMIT} from './limits.mjs';
 
 const API_URL='https://api.anthropic.com';
 const MAX_OUTPUT=32000;        // output tokens per call, before the budget limit is applied
@@ -36,12 +37,18 @@ const {version}=JSON.parse(await readFile(new URL('./package.json',import.meta.u
 const key=process.env.ANTHROPIC_API_KEY;
 if(!key) fail(`${envVar('ANTHROPIC_API_KEY')} is not set. Set it to a Console API key (sk-ant-...). There is no login fallback.`);
 if(!key.startsWith('sk-ant-')) fail(`${envVar('ANTHROPIC_API_KEY')} does not look like a Console API key (expected it to start with sk-ant-).`);
-const usd=(name,fallback)=>{const raw=process.env[name]||fallback;if(raw===undefined)fail(`${envVar(name)} is not set. Set it to a positive amount in USD, e.g. 1.00.`);const n=Number(raw);if(!Number.isFinite(n)||n<=0)fail(`${envVar(name)} must be a positive amount in USD, got "${raw}".`);return n;};
-const budget=usd('CODEAGENT_BUDGET_USD');
-const turnBudget=usd('CODEAGENT_TURN_USD','0.50');
-const count=(name,fallback)=>{const raw=process.env[name]||String(fallback);const n=Number(raw);if(!Number.isInteger(n)||n<1)fail(`${envVar(name)} must be a whole number of 1 or more, got "${raw}".`);return n;};
-const maxCalls=count('CODEAGENT_MAX_CALLS',10); // model calls per prompt
-const maxCallsSet=Boolean(process.env.CODEAGENT_MAX_CALLS); // yolo mode applies the call limit only when it is set
+// '*' or 0 turns a limit off (NO_LIMIT), as the operator's deliberate choice to run without it.
+const limit=(name,fallback,whole=false)=>{
+ const raw=process.env[name]?.trim()||fallback;
+ if(raw===undefined) fail(`${envVar(name)} is not set. Set it to a positive amount in USD, e.g. 1.00, or to * for no limit.`);
+ const n=parseLimit(raw,{whole});
+ if(n===null) fail(`${envVar(name)} must be ${whole?'a whole number of 1 or more':'a positive amount in USD'}, or * or 0 for no limit, got "${raw}".`);
+ return n;
+};
+const budget=limit('CODEAGENT_BUDGET_USD');
+const turnBudget=limit('CODEAGENT_TURN_USD','0.50');
+const maxCalls=limit('CODEAGENT_MAX_CALLS','10',true); // model calls per prompt
+const maxCallsSet=Boolean(process.env.CODEAGENT_MAX_CALLS?.trim()); // yolo mode applies the call limit only when it is set
 const model=process.env.CODEAGENT_MODEL||'claude-fable-5-2';
 if(!PRICES[model]) fail(`${envVar('CODEAGENT_MODEL')} is "${model}", which has no price data for cost tracking. Use one of: ${Object.keys(PRICES).join(', ')}.`);
 const fallback=FALLBACK_MODELS.has(model);
@@ -70,8 +77,17 @@ const webSummary=!web?'off (set CODEAGENT_WEB_DOMAINS to enable)':searchDomains?
 const p=await policy(process.cwd());
 const shell=findPowerShell(); // null when PowerShell is not installed; the model then has no command tool
 const shellSummary=shell?`PowerShell ${shell.version} (${shell.exe})`:'off (PowerShell not found)';
-const callsCapped=()=>p.mode!=='yolo'||maxCallsSet;
+const callsCapped=()=>maxCalls!==NO_LIMIT&&(p.mode!=='yolo'||maxCallsSet);
 const callLimit=()=>callsCapped()?maxCalls:'any number of';
+const usdLimit=n=>n===NO_LIMIT?'no spend limit':`$${n}`;
+const limitsSummary=()=>`${usdLimit(budget)} per session; ${usdLimit(turnBudget)} and ${callLimit()} model calls per prompt`;
+// What stops a yolo run, which nobody is watching.
+function yoloLimits(){
+ const calls=maxCalls===NO_LIMIT?'CODEAGENT_MAX_CALLS is set to no limit':maxCallsSet?`a prompt stops after ${maxCalls} model call${maxCalls===1?'':'s'} (CODEAGENT_MAX_CALLS)`:'CODEAGENT_MAX_CALLS is not set, so it does not apply';
+ const turn=turnBudget===NO_LIMIT?'CODEAGENT_TURN_USD is set to no limit':`a prompt stops at $${turnBudget} (CODEAGENT_TURN_USD)`;
+ const session=budget===NO_LIMIT?'CODEAGENT_BUDGET_USD is set to no limit':`the session stops at $${budget} (CODEAGENT_BUDGET_USD)`;
+ return `Limits: ${calls}; ${turn}; ${session}.`;
+}
 const accessSummary=()=>({
  ask:`each ${shell?'command, ':''}delete, rename and new directory needs your approval (/full on or /yolo on to stop asking)`,
  full:'full access: every operation inside the approved roots runs without asking (/full off to end it)',
@@ -185,7 +201,7 @@ function setMode(mode){
  const was=p.mode;
  p.mode=mode;
  if(mode==='full') console.log(out('yellow',`${was==='yolo'?'Yolo mode is off and full':'Full'} access is on. Every operation inside these directories now runs without asking, including deletes, renames and PowerShell commands: ${[p.root,...p.refs].join(', ')}. /full off ends it.`));
- else if(mode==='yolo') console.log(out('yellow',`Yolo mode is on. The model now ${shell?'runs any command and ':''}creates, changes, renames and moves files in any directory on this system without asking, with your account's permissions. Deletes wait: they are listed at the end of a response for your approval. That is a check of what the model asks for, not a sandbox: a script or program that it runs can still delete files. ${maxCallsSet?`A prompt stops after ${maxCalls} model call${maxCalls===1?'':'s'} (CODEAGENT_MAX_CALLS) or at $${turnBudget} (CODEAGENT_TURN_USD), and the session at $${budget} (CODEAGENT_BUDGET_USD).`:`CODEAGENT_MAX_CALLS is not set, so it does not apply, but a prompt still stops at $${turnBudget} (CODEAGENT_TURN_USD) and the session at $${budget} (CODEAGENT_BUDGET_USD).`} Ctrl+C stops the prompt after the current step. /yolo off ends it.`));
+ else if(mode==='yolo') console.log(out('yellow',`Yolo mode is on. The model now ${shell?'runs any command and ':''}creates, changes, renames and moves files in any directory on this system without asking, with your account's permissions. Deletes wait: they are listed at the end of a response for your approval. That is a check of what the model asks for, not a sandbox: a script or program that it runs can still delete files. ${yoloLimits()} Ctrl+C stops the prompt after the current step. /yolo off ends it.`));
  else console.log(`${was==='yolo'?'Yolo mode':'Full access'} is off. Each command, delete, rename and new directory needs your approval, and added directories are read-only.`);
 }
 
@@ -315,7 +331,7 @@ function info(){
   `Source:       ${installDir} (${source})`,
   `Runtime:      Node ${process.version}, @anthropic-ai/sdk ${SDK_VERSION}`,
   `Model:        ${model}${fallback?' (refusal fallback on)':''}, $${inPrice} / $${outPrice} per million input / output tokens`,
-  `Limits:       $${budget} per session; $${turnBudget} and ${callLimit()} model calls per prompt`,
+  `Limits:       ${limitsSummary()}`,
   `Web:          ${webSummary}`,
   `Shell:        ${shellSummary}`,
   `Access:       ${accessSummary()}`,
@@ -367,6 +383,7 @@ async function runPrompt(input){
  while(true){
   if(stopping){status='stopped by the operator (Ctrl+C); what was done so far is kept, so send "continue" to carry on';break;}
   // Yolo mode is for long unattended runs, so there the call limit applies only when CODEAGENT_MAX_CALLS is set.
+  // A limit set to no limit is Infinity, which the checks here and below never reach.
   if(callsCapped()&&calls>=maxCalls){status=`stopped after ${maxCalls} model call${maxCalls===1?'':'s'} (CODEAGENT_MAX_CALLS); tool results so far are kept, so send "continue" to carry on`;break;}
   const maxTokens=Math.min(MAX_OUTPUT,Math.floor((cap-cost)*1e6/outPrice));
   if(maxTokens<MIN_OUTPUT){status='prompt budget used up';break;}
@@ -390,7 +407,7 @@ async function runPrompt(input){
   const callCost=costOf(msg,model);cost+=callCost;spent+=callCost;
   if(msg.model&&msg.model!==model) console.log(out('yellow',`(answered by ${msg.model})`));
   if(msg.stop_reason==='refusal'){status=`declined${msg.stop_details?.category?` (${msg.stop_details.category})`:''}; this prompt and any partial response were removed from the conversation`;rollback=true;break;}
-  if(msg.stop_reason==='max_tokens'){status=`response cut off at ${maxTokens} output tokens, the most the remaining prompt budget allows; the partial response was not kept in the conversation`;break;}
+  if(msg.stop_reason==='max_tokens'){status=`response cut off at ${maxTokens} output tokens, ${maxTokens<MAX_OUTPUT?'the most the remaining prompt budget allows':'the most one call may write'}; the partial response was not kept in the conversation`;break;}
   if(!['end_turn','tool_use','stop_sequence','pause_turn'].includes(msg.stop_reason)){status=`stopped (${msg.stop_reason}); the partial response was not kept in the conversation`;break;}
   const blocks=echoable(msg.content);
   messages.push({role:'assistant',content:blocks});
@@ -403,7 +420,7 @@ async function runPrompt(input){
    if(held){held=false;messages.push(userMessage());continue;}
    break;
   }
-  console.log(out('dim',`(call ${calls}: ${money(callCost)}; prompt so far ${money(cost)} of $${cap})`));
+  console.log(out('dim',`(call ${calls}: ${money(callCost)}; prompt so far ${money(cost)}${cap===NO_LIMIT?'':` of $${cap}`})`));
   const results=[];
   for(const u of uses) results.push(stopping?{type:'tool_result',tool_use_id:u.id,content:'Not run: the operator stopped this prompt.',is_error:true}:await runTool(u));
   messages.push({role:'user',content:[...results,...accessChange()]}); // the mode can change at an approval question
@@ -415,7 +432,7 @@ async function runPrompt(input){
 }
 
 if(options.yolo) p.mode='yolo'; // after START_NOTE, so the first prompt tells the model
-console.log(`codeagent ${version} | ${model}${fallback?' (refusal fallback on)':''}\nProject: ${p.root}\nAPI key configured: ${key.slice(0,11)}...${key.slice(-4)} (not yet verified by server)\nLimits: $${budget} per session; $${turnBudget} and ${callLimit()} model calls per prompt (cost figures are estimates)\nWeb: ${webSummary}\nShell: ${shellSummary}\nAccess: ${accessSummary()}\nMemory: ${memoryDir}\nInstructions: ${instructionsSummary}\nCommands: ${COMMANDS.map(([name])=>name).join(', ')}\nInput: ${INPUT_HELP}`);
+console.log(`codeagent ${version} | ${model}${fallback?' (refusal fallback on)':''}\nProject: ${p.root}\nAPI key configured: ${key.slice(0,11)}...${key.slice(-4)} (not yet verified by server)\nLimits: ${limitsSummary()} (cost figures are estimates)\nWeb: ${webSummary}\nShell: ${shellSummary}\nAccess: ${accessSummary()}\nMemory: ${memoryDir}\nInstructions: ${instructionsSummary}\nCommands: ${COMMANDS.map(([name])=>name).join(', ')}\nInput: ${INPUT_HELP}`);
 console.log('Disable Console auto-recharge and check promotional balance BEFORE proceeding. Cost figures are local estimates, not billing caps.');
 if(options.yolo) setMode('yolo'); // prints what it allows
 // Prompts are yellow and what the user types or pastes is blue, so input stands apart from the model's replies.
@@ -433,7 +450,7 @@ try{
   if(!input) continue;
   if(cmd==='/exit') break;
   if(cmd==='/help'){console.log(help());continue;}
-  if(cmd==='/cost'){console.log(`Estimated ${money(spent)} / $${budget}${unreported?`, not counting ${unreported} failed request${unreported===1?'':'s'} that may have been billed without a usage report`:''}`);continue;}
+  if(cmd==='/cost'){console.log(`Estimated ${money(spent)}${budget===NO_LIMIT?' (no session spend limit)':` / $${budget}`}${unreported?`, not counting ${unreported} failed request${unreported===1?'':'s'} that may have been billed without a usage report`:''}`);continue;}
   if(cmd==='/roots'){console.log(p.root,[...p.refs]);continue;}
   if(cmd==='/info'){console.log(info());continue;}
   if(cmd==='/memory'){console.log(await listMemory());continue;}
